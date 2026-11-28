@@ -1,11 +1,14 @@
 const { createClient } = require('@supabase/supabase-js');
-const { generateTicketPdf } = require('../lib/generateTicket');
+const { newTxRef, createPaymentLink, TICKET_PRICE } = require('../lib/flutterwave');
 
 const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
 
+// Step 1 of 2. This no longer issues a ticket. It reserves a spot, asks
+// Flutterwave for a payment link, and sends that link back to the browser.
+// The ticket is issued by /api/verify (or /api/flw-webhook) once paid.
 module.exports = async (req, res) => {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
@@ -22,9 +25,7 @@ module.exports = async (req, res) => {
 
   const { edition_id, full_name, email, phone, department, photo_url, website } = payload;
 
-  // Honeypot: real applicants never see or fill this hidden field, so if
-  // it's non-empty this is almost certainly a bot. Pretend it worked so
-  // the bot doesn't keep retrying, but never touch the database.
+  // Honeypot: bots fill the hidden field. Pretend it worked, touch nothing.
   if (website) {
     return res.status(200).json({ warning: 'Registered.', ticket_code: 'BTC-00000000' });
   }
@@ -33,6 +34,7 @@ module.exports = async (req, res) => {
     return res.status(400).json({ error: 'Please fill in all required fields.' });
   }
 
+  // Reserve the spot (status = pending, held for 20 minutes).
   const { data: registration, error } = await supabase
     .rpc('register_applicant', {
       p_edition_id: edition_id,
@@ -53,28 +55,34 @@ module.exports = async (req, res) => {
     } else if (error.message.includes('EDITION_NOT_FOUND')) {
       message = 'This program is not open for registration right now.';
     } else if (error.message.includes('DUPLICATE_EMAIL')) {
-      message = 'That email address is already registered for this edition. Check /lookup.html to re-download your ticket.';
+      message = 'That email address is already registered and paid for this edition. Use /lookup.html to re-download your ticket.';
     }
     return res.status(400).json({ error: message });
   }
 
   const { data: edition } = await supabase
     .from('editions')
-    .select('*')
+    .select('name')
     .eq('id', edition_id)
     .single();
 
   try {
-    const pdfBytes = await generateTicketPdf({ edition, registration });
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="ticket-${registration.ticket_code}.pdf"`);
-    res.setHeader('X-Ticket-Code', registration.ticket_code);
-    return res.status(200).send(Buffer.from(pdfBytes));
-  } catch (pdfErr) {
-    // Registration succeeded even if PDF rendering hiccups — let them re-download by code.
-    return res.status(200).json({
-      warning: 'Registered, but the ticket could not be rendered immediately. Use your ticket code to download it.',
-      ticket_code: registration.ticket_code
+    const txRef = newTxRef(registration.ticket_code);
+    const link = await createPaymentLink({
+      req,
+      registration,
+      editionName: edition && edition.name,
+      txRef
+    });
+
+    // Remember the latest reference (handy for the lookup-page fallback).
+    await supabase.from('registrations').update({ tx_ref: txRef }).eq('id', registration.id);
+
+    return res.status(200).json({ payment_link: link, amount: TICKET_PRICE });
+  } catch (err) {
+    console.error('Flutterwave init failed:', err.message);
+    return res.status(502).json({
+      error: 'We could not start the payment. Your spot is held for a few minutes — please try again.'
     });
   }
 };
