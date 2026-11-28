@@ -119,6 +119,11 @@ async function processCode(code) {
       return;
     }
 
+    if (registration.payment_status !== 'paid') {
+      renderResult('bad', `<h2>Not paid</h2><p><strong>${registration.full_name}</strong> reserved a spot but the payment was never confirmed. Do not admit.</p>`);
+      return;
+    }
+
     if (registration.checked_in) {
       const when = registration.checked_in_at ? new Date(registration.checked_in_at).toLocaleTimeString() : 'earlier';
       renderResult('warn', `
