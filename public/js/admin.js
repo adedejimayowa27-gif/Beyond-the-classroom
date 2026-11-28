@@ -102,12 +102,12 @@ editionForm.addEventListener('submit', async (e) => {
 
 async function loadStats() {
   const [{ count: totalRegs }, { count: totalCheckedIn }, { count: totalWaitlist }] = await Promise.all([
-    supabaseClient.from('registrations').select('id', { count: 'exact', head: true }),
+    supabaseClient.from('registrations').select('id', { count: 'exact', head: true }).eq('payment_status', 'paid'),
     supabaseClient.from('registrations').select('id', { count: 'exact', head: true }).eq('checked_in', true),
     supabaseClient.from('waitlist').select('id', { count: 'exact', head: true })
   ]);
   statsRow.innerHTML = `
-    <strong>${totalRegs || 0}</strong> total registrations across all editions ·
+    <strong>${totalRegs || 0}</strong> paid registrations across all editions ·
     <strong>${totalCheckedIn || 0}</strong> checked in ·
     <strong>${totalWaitlist || 0}</strong> on waitlists
   `;
@@ -133,7 +133,7 @@ async function loadEditions() {
   editionsList.innerHTML = '';
   for (const edition of editions) {
     const [{ data: regs }, { data: waitlisters }] = await Promise.all([
-      supabaseClient.from('registrations').select('*').eq('edition_id', edition.id).order('created_at', { ascending: false }),
+      supabaseClient.from('registrations').select('*').eq('edition_id', edition.id).neq('payment_status', 'expired').order('created_at', { ascending: false }),
       supabaseClient.from('waitlist').select('*').eq('edition_id', edition.id).order('created_at', { ascending: false })
     ]);
 
@@ -193,7 +193,9 @@ async function loadEditions() {
       regs.forEach(r => {
         const row = document.createElement('div');
         row.className = 'reg-row';
-        const checkedBadge = r.checked_in ? '<span class="badge-checked">Checked in</span>' : '';
+        const checkedBadge = r.payment_status === 'pending'
+          ? '<span class="badge-checked" style="background:#fdf0d5;color:#8a6200;">Awaiting payment</span>'
+          : (r.checked_in ? '<span class="badge-checked">Checked in</span>' : '');
         row.innerHTML = `
           <span>${r.full_name} · ${r.department || 'No dept.'} · Batch ${r.batch_number} ${checkedBadge}</span>
           <span class="code">${r.ticket_code}</span>
@@ -219,8 +221,8 @@ async function loadEditions() {
     }
 
     div.querySelector('.export-regs-btn').onclick = () => {
-      const rows = [['Full name', 'Email', 'Phone', 'Department', 'Batch', 'Ticket code', 'Checked in', 'Checked in at', 'Registered at']];
-      (regs || []).forEach(r => rows.push([r.full_name, r.email, r.phone, r.department || '', r.batch_number, r.ticket_code, r.checked_in ? 'yes' : 'no', r.checked_in_at || '', r.created_at]));
+      const rows = [['Full name', 'Email', 'Phone', 'Department', 'Batch', 'Ticket code', 'Payment', 'Amount paid', 'Flutterwave ID', 'Checked in', 'Checked in at', 'Registered at']];
+      (regs || []).forEach(r => rows.push([r.full_name, r.email, r.phone, r.department || '', r.batch_number, r.ticket_code, r.payment_status, r.amount_paid || '', r.flw_transaction_id || '', r.checked_in ? 'yes' : 'no', r.checked_in_at || '', r.created_at]));
       downloadCsv(`${edition.name.replace(/[^a-z0-9]+/gi, '-')}-registrations.csv`, rows);
     };
     div.querySelector('.export-waitlist-btn').onclick = () => {
