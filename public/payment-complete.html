@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Confirming your payment — Beyond The Classroom</title>
+<meta name="theme-color" content="#1b2a4a">
+<link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="masthead">
+    <div class="eyebrow">Beyond The Classroom</div>
+    <h1>Payment</h1>
+    <p>with MayorCity</p>
+  </header>
+
+  <div class="card">
+    <div id="message"><div class="message info">Confirming your payment — please don't close this page…</div></div>
+    <button type="button" class="btn-primary" id="retryBtn" style="display:none;">Try again</button>
+  </div>
+
+  <p class="footer-note"><a href="/">Back to registration</a> · <a href="/lookup.html">Re-download your ticket</a></p>
+</div>
+
+<script>
+const params = new URLSearchParams(window.location.search);
+const msg = document.getElementById('message');
+const retryBtn = document.getElementById('retryBtn');
+
+function show(html, type) {
+  msg.innerHTML = `<div class="message ${type}">${html}</div>`;
+}
+
+function copyBtn(code) {
+  return `<button type="button" class="copy-code-btn" data-code="${code}">Copy code</button>`;
+}
+
+async function confirmPayment() {
+  retryBtn.style.display = 'none';
+  show('Confirming your payment — please don\'t close this page…', 'info');
+
+  if (params.get('status') === 'cancelled') {
+    show('Payment was cancelled. Your spot is held for a few minutes — go back to the registration page and try again.', 'error');
+    return;
+  }
+
+  try {
+    const res = await fetch('/api/verify?' + params.toString());
+    const type = res.headers.get('Content-Type') || '';
+
+    if (res.ok && type.includes('application/pdf')) {
+      const code = res.headers.get('X-Ticket-Code') || '';
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ticket-${code || 'btc'}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      show(`Payment confirmed — you're registered! Your ticket is downloading now. Your ticket code is <strong>${code}</strong> — save it. ${copyBtn(code)}`, 'success');
+      msg.querySelector('.copy-code-btn').addEventListener('click', (e) => {
+        navigator.clipboard.writeText(code);
+        e.currentTarget.textContent = 'Copied!';
+      });
+      return;
+    }
+
+    const body = await res.json().catch(() => ({}));
+    if (body.ticket_code) {
+      show(`${body.warning} Your ticket code is <strong>${body.ticket_code}</strong>.`, 'success');
+    } else if (body.cancelled) {
+      show('Payment was cancelled. Go back to the registration page and try again.', 'error');
+    } else {
+      show(body.error || 'We could not confirm this payment yet.', 'error');
+      retryBtn.style.display = 'block';
+    }
+  } catch (err) {
+    show('Network problem while confirming. Tap "Try again" — if you were charged, you will not be charged twice.', 'error');
+    retryBtn.style.display = 'block';
+  }
+}
+
+retryBtn.addEventListener('click', confirmPayment);
+confirmPayment();
+</script>
+</body>
+</html>
