@@ -129,6 +129,46 @@ SUPABASE_SERVICE_ROLE_KEY = eyJ...   (the secret one)
 5. You can also see who's checked in from `/admin.html` (each registration
    shows a green "Checked in" badge) and export the full list as CSV.
 
+## Payments (Flutterwave, N200 per ticket)
+
+Registration is no longer free. The flow is now:
+
+1. Guest fills the form and taps **Pay N200**. `api/register.js` **reserves a spot**
+   (held 20 minutes) and asks Flutterwave for a hosted payment link.
+2. Guest pays on Flutterwave's page (card, bank transfer or USSD).
+3. Flutterwave sends them back to `/payment-complete.html`, which calls `api/verify.js`.
+   The server asks Flutterwave whether the payment is real, checks it was NGN and at
+   least the ticket price, marks the spot **paid**, and the ticket PDF downloads.
+4. Backup: Flutterwave also calls `api/flw-webhook.js`, so a guest who pays and closes
+   the tab still gets confirmed. They can then use `/lookup.html` with their ticket code.
+
+Unpaid reservations expire after 20 minutes and the spot goes back to the batch.
+Unpaid tickets cannot be downloaded and are rejected at check-in.
+
+### Setup
+
+1. **Supabase:** run `supabase/migration_v3_payments.sql` once in the SQL Editor
+   (after `schema.sql` / `migration_v2.sql`). Existing registrations count as paid.
+2. **Flutterwave dashboard > Settings > API keys:** copy your **Secret key**.
+3. **Add these environment variables** where the site is hosted (Vercel or Netlify
+   > Settings > Environment variables), never in `public/`:
+   ```
+   FLW_SECRET_KEY   = FLWSECK-...   (use the TEST key first, then switch to live)
+   FLW_SECRET_HASH  = any long random string you make up
+   SITE_URL         = https://your-site.com   (optional but recommended)
+   TICKET_PRICE_NGN = 200                     (optional, defaults to 200)
+   ```
+4. **Flutterwave dashboard > Settings > Webhooks:** set the URL to
+   `https://your-site.com/api/flw-webhook` and the **Secret hash** to the exact same
+   value as `FLW_SECRET_HASH`. Turn on the transaction/charge events.
+5. Redeploy. Test with Flutterwave's test card before going live.
+
+If you change the price, change `TICKET_PRICE_NGN` **and** the N200 text in
+`public/index.html` and the button label in `public/js/register.js`.
+
+An admin can see who is "Awaiting payment" in `/admin.html`; the CSV export now
+includes payment status, amount and the Flutterwave transaction ID.
+
 ## Notes
 
 - The batch-close check happens inside a database function
