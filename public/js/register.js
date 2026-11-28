@@ -80,6 +80,11 @@ function updateOgImage(url) {
 
 async function loadEdition() {
   try {
+    // Give back spots held by unpaid reservations older than 20 minutes.
+    const { data: latest } = await supabaseClient
+      .from('editions').select('id').order('created_at', { ascending: false }).limit(1).single();
+    if (latest) await supabaseClient.rpc('release_stale_reservations', { p_edition_id: latest.id });
+
     const { data: edition, error } = await supabaseClient
       .from('editions')
       .select('*')
@@ -104,13 +109,10 @@ async function loadEdition() {
       updateOgImage(edition.banner_url);
     }
 
-    const { count } = await supabaseClient
-      .from('registrations')
-      .select('id', { count: 'exact', head: true })
-      .eq('edition_id', edition.id)
-      .eq('batch_number', edition.current_batch);
+    const { data: filledCount } = await supabaseClient
+      .rpc('edition_batch_count', { p_edition_id: edition.id });
 
-    const filled = count || 0;
+    const filled = filledCount || 0;
     renderTally(filled, edition.batch_size);
 
     if (edition.completed) {
@@ -134,7 +136,7 @@ async function loadEdition() {
       els.statusPill.className = 'pill open';
       els.tallyLabel.textContent = `${filled} of ${edition.batch_size} spots taken in this batch.`;
       els.submitBtn.disabled = false;
-      els.submitBtn.textContent = 'Register & get my ticket';
+      els.submitBtn.textContent = 'Pay ₦200 & get my ticket';
       els.regCard.style.display = 'block';
       els.waitlistCard.style.display = 'none';
     }
@@ -166,7 +168,7 @@ els.form.addEventListener('submit', async (e) => {
 
   els.submitBtn.disabled = true;
   els.submitBtn.textContent = 'Submitting…';
-  showMessage('Submitting your registration — please wait.', 'info');
+  showMessage('Reserving your spot — you\'ll be taken to secure payment next.', 'info');
 
   try {
     let photoUrl = null;
@@ -192,43 +194,31 @@ els.form.addEventListener('submit', async (e) => {
       })
     });
 
-    const contentType = res.headers.get('Content-Type') || '';
-
     if (!res.ok) {
       const errBody = await res.json().catch(() => ({}));
       throw new Error(errBody.error || 'Registration failed. Please try again.');
     }
 
-    if (contentType.includes('application/pdf')) {
-      const ticketCode = res.headers.get('X-Ticket-Code') || '';
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'ticket.pdf';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      const codeLine = ticketCode
-        ? `Your ticket code is <strong>${ticketCode}</strong> — save it in case you need to re-download later. <button type="button" class="copy-code-btn" data-code="${ticketCode}">Copy code</button>`
-        : '';
-      showMessage(`You're registered! Your ticket is downloading now. Keep it safe — you'll need it at the door.<br>${codeLine}`, 'success');
-      attachCopyButtons();
-      els.form.reset();
-      els.photoPreview.style.display = 'none';
-    } else {
-      const body = await res.json();
-      showMessage(`${body.warning} Your ticket code is <strong>${body.ticket_code}</strong> — save it. <button type="button" class="copy-code-btn" data-code="${body.ticket_code}">Copy code</button>`, 'success');
-      attachCopyButtons();
-      els.form.reset();
-      els.photoPreview.style.display = 'none';
+    const body = await res.json();
+
+    if (body.payment_link) {
+      // Spot reserved. Send them to Flutterwave to pay; Flutterwave then
+      // returns them to /payment-complete.html where the ticket downloads.
+      showMessage('Spot reserved! Redirecting you to Flutterwave to pay…', 'success');
+      window.location.href = body.payment_link;
+      return;
     }
+
+    // Honeypot / unexpected response: nothing to pay for.
+    showMessage(body.warning || 'Done.', 'success');
+    els.form.reset();
+    els.photoPreview.style.display = 'none';
 
     await loadEdition();
   } catch (err) {
     showMessage(err.message || 'Something went wrong. Please try again.', 'error');
     els.submitBtn.disabled = false;
-    els.submitBtn.textContent = 'Register & get my ticket';
+    els.submitBtn.textContent = 'Pay ₦200 & get my ticket';
   }
 });
 
